@@ -510,6 +510,20 @@ else()
     set(PS2X_RUNNER_GROUPED_OUTPUT OFF)
 endif()
 
+set(PS2X_RUNNER_UNOPTIMIZED_SOURCES "" CACHE STRING "Generated source basenames to compile without optimization")
+foreach(PS2X_UNOPTIMIZED_SOURCE IN LISTS PS2X_RUNNER_UNOPTIMIZED_SOURCES)
+    set(PS2X_UNOPTIMIZED_PATH "${PS2X_RUNNER_GENERATED_DIR}/${PS2X_UNOPTIMIZED_SOURCE}")
+    if(NOT EXISTS "${PS2X_UNOPTIMIZED_PATH}")
+        message(FATAL_ERROR "Generated source does not exist: ${PS2X_UNOPTIMIZED_PATH}")
+    endif()
+    set_source_files_properties("${PS2X_UNOPTIMIZED_PATH}" PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
+    if(MSVC)
+        set_property(SOURCE "${PS2X_UNOPTIMIZED_PATH}" APPEND PROPERTY COMPILE_OPTIONS /Od)
+    else()
+        set_property(SOURCE "${PS2X_UNOPTIMIZED_PATH}" APPEND PROPERTY COMPILE_OPTIONS -O0)
+    endif()
+endforeach()
+
 # PS2X_OVERLAY_DIR: recompiled code overlays, one self-contained .cpp per overlay that
 # registers itself (ps2_overlays.h). Kept out of unity batches: each file has its own
 # file-local helpers.
@@ -606,9 +620,18 @@ if(WIN32)
     # (ps2_host_stack.cpp), minidumps (ps2_crash.cpp).
     target_link_libraries(ps2_runtime PUBLIC dbghelp)
 endif()
+get_filename_component(PS2X_DEFAULT_SHARED_CODE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../src_shared_recompiled" ABSOLUTE)
+set(PS2X_SHARED_CODE_DIR "${PS2X_DEFAULT_SHARED_CODE_DIR}" CACHE PATH "Directory holding recompiled shared payload sources")
+add_library(ps2_shared_code OBJECT
+    "${PS2X_SHARED_CODE_DIR}/ps2_recompiled_functions.cpp"
+    "${PS2X_SHARED_CODE_DIR}/register_functions.cpp"
+)
+target_include_directories(ps2_shared_code PRIVATE "${PS2X_SHARED_CODE_DIR}")
+target_link_libraries(ps2_shared_code PRIVATE ps2_runtime)
 target_link_libraries(ps2EntryRunner
     PRIVATE
     ps2_runtime
+    ps2_shared_code
 )
 
 if(PS2X_ENABLE_DEBUG_UI AND NOT PS2X_IS_VITA AND NOT PS2X_IS_ANDROID)

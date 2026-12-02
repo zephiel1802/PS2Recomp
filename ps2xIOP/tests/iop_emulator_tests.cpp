@@ -561,7 +561,7 @@ namespace
         std::memcpy(host.guest.data() + address + codeOffset, segment.data(), segment.size());
     }
 
-    void writeSifDmaIrx(TestHost &host, uint32_t address)
+    void writeSifDmaIrx(TestHost &host, uint32_t address, bool withInterrupt = false)
     {
         constexpr uint32_t codeOffset = 0x100u;
         constexpr uint32_t loadAddress = 0x00010000u;
@@ -587,15 +587,20 @@ namespace
         const uint32_t entry[] = {
             0x27BDFFF0u, 0xAFBF000Cu,
             0x3C040001u, 0x34840180u, 0x24050001u,
+            0x3C060001u, 0x34C601C0u, 0x24071234u, // callback at 0x101c0, userdata 0x1234
             jal(setDmaStub), 0x00000000u,
             0x00402021u, // move a0, v0
             jal(dmaStatStub), 0x00000000u,
+            0x3C080001u, withInterrupt ? 0x8D0201A4u : 0u, // return callback's stored userdata
             0x8FBF000Cu, 0x27BD0010u, 0x03E00008u, 0x00000000u,
+        };
+        const uint32_t callback[] = {
+            0x3C080001u, 0xAD0401A4u, 0x03E00008u, 0u, // store a0 at 0x101a4
         };
         const uint32_t imports[] = {
             0x41E00000u, 0u, 0x00000101u,
             0x6D666973u, 0x00006E61u, // "sifman"
-            0x03E00008u, 0x24000007u, // sceSifSetDma
+            0x03E00008u, withInterrupt ? 0x24000020u : 0x24000007u, // sceSifSetDmaIntr / sceSifSetDma
             0x03E00008u, 0x24000008u, // sceSifDmaStat
             0u, 0u,
         };
@@ -609,6 +614,7 @@ namespace
         std::memcpy(segment.data() + 0x100u, imports, sizeof(imports));
         std::memcpy(segment.data() + 0x180u, descriptor, sizeof(descriptor));
         std::memcpy(segment.data() + 0x1A0u, &payload, sizeof(payload));
+        std::memcpy(segment.data() + 0x1C0u, callback, sizeof(callback));
         std::memset(host.guest.data() + address, 0, codeOffset + program.filesz);
         std::memcpy(host.guest.data() + address, &header, sizeof(header));
         std::memcpy(host.guest.data() + address + sizeof(header), &program, sizeof(program));
@@ -1031,6 +1037,16 @@ int main()
                 "sceSifDmaStat did not report the synchronous transfer as complete")) return 1;
     if (!expect(sifDmaPayload == 0x53494621u,
                 "IOP sceSifSetDma did not copy the payload into EE memory")) return 1;
+
+    iop.reset();
+    std::memset(host.guest.data() + sifDmaDestination, 0, sizeof(sifDmaPayload));
+    writeSifDmaIrx(host, 0x100u, true);
+    const ModuleLoadResult sifDmaIntrModule = iop.loadModuleBuffer(0x100u);
+    std::memcpy(&sifDmaPayload, host.guest.data() + sifDmaDestination, sizeof(sifDmaPayload));
+    if (!expect(sifDmaIntrModule.handled && sifDmaIntrModule.startResult == 0x1234,
+                "IOP sceSifSetDmaIntr did not pass userdata to the completion callback")) return 1;
+    if (!expect(sifDmaPayload == 0x53494621u,
+                "IOP sceSifSetDmaIntr did not copy the payload into EE memory")) return 1;
 
     iop.reset();
     writeVblankSchedulingIrx(host, 0x100u);

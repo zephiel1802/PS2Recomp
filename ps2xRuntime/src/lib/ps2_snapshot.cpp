@@ -1483,7 +1483,9 @@ struct PS2SnapshotAccess
                 check(static_cast<uint32_t>(t.wait.resumeTag.args[0]), name + " wait resume");
             else if (t.resumeCompletion && t.resumeTag.kind == EeResumeKind::SetPc)
                 check(static_cast<uint32_t>(t.resumeTag.args[0]), name + " resume");
-            else
+            // The scheduler uses a zero base PC to retire its temporary
+            // callback thread once its invocations have returned.
+            else if (id >= 0 || t.context.pc != 0u)
                 check(t.context.pc, name + " pc");
             for (const GuestInvocation &invocation : t.invocations)
                 checkInvocation(invocation, name + " invocation");

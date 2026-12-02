@@ -292,6 +292,10 @@ namespace ps2x::iop::detail
                 return true;
             }
 
+            case 39: // sceCdBreak
+                cpu.gpr[2] = 1u;
+                return true;
+
             case 50: // sceCdSC
             {
                 const int32_t code = static_cast<int32_t>(a0);

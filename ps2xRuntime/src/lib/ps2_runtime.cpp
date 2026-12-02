@@ -435,7 +435,12 @@ static int hostLoopTargetFps(bool headless)
 {
     const ps2x::ff::Settings &ff = ps2x::ff::settings();
     if (!ff.active)
+    {
+        const char *windowFps = std::getenv("PS2X_WINDOW_FPS");
+        if (!headless && windowFps && std::strcmp(windowFps, "120") == 0)
+            return 120;
         return 60;
+    }
     if (ff.unlimited && !headless)
         return 0;
     return static_cast<int>(60.0 * ff.factor);
@@ -888,7 +893,16 @@ bool PS2Runtime::initialize(const char *title)
             // calls glfwFocusWindow: a scripted run opens behind whatever the user is working in
             // instead of taking the foreground. A click focuses it as usual (keyboard and pad
             // input then work). PS2X_WINDOW_FOCUS=1 restores focus-on-start for interactive use.
+            // Match host presentation to the display refresh by default. The guest renders at
+            // 60 Hz; an uncapped GLFW swap can present those frames at uneven intervals even
+            // when the window loop itself targets 120 Hz. Set PS2X_VSYNC=0 for comparison.
+            const char *vsyncEnv = std::getenv("PS2X_VSYNC");
+            const bool vsyncEnabled = !vsyncEnv || !*vsyncEnv || std::strcmp(vsyncEnv, "0") != 0;
             unsigned int windowFlags = FLAG_WINDOW_RESIZABLE | FLAG_WINDOW_ALWAYS_RUN;
+            if (vsyncEnabled)
+            {
+                windowFlags |= FLAG_VSYNC_HINT;
+            }
             const char *focusEnv = std::getenv("PS2X_WINDOW_FOCUS");
             const bool focusOnStart = focusEnv && focusEnv[0] && std::strcmp(focusEnv, "0") != 0;
             if (!focusOnStart)
@@ -1325,8 +1339,14 @@ bool PS2Runtime::registerFunction(uint32_t address, RecompiledFunction func)
     return replaceFunction(address, func);
 }
 
+extern const uint32_t g_ps2SharedFunctionTableBase;
+extern const uint32_t g_ps2SharedFunctionTableEnd;
+extern const uint32_t g_ps2SharedFunctionTableSlotCount;
+extern PS2Runtime::RecompiledFunction g_ps2SharedFunctionTable[];
+
 namespace
 {
+
     // The function for `address` (generated table, then the code overlay loaded there), or
     // null. No logging and no dispatch history: hasFunction and the dispatcher's hot path.
     PS2Runtime::RecompiledFunction findGuestFunction(const uint8_t *rdram, uint32_t address)
@@ -1337,6 +1357,17 @@ namespace
             if (PS2Runtime::RecompiledFunction fn = g_ps2RecompiledFunctionTable[slot])
             {
                 return fn;
+            }
+        }
+        if (address >= g_ps2SharedFunctionTableBase && address < g_ps2SharedFunctionTableEnd)
+        {
+            uint32_t shared_slot = (address - g_ps2SharedFunctionTableBase) >> 2;
+            if (shared_slot < g_ps2SharedFunctionTableSlotCount)
+            {
+                if (PS2Runtime::RecompiledFunction fn = g_ps2SharedFunctionTable[shared_slot])
+                {
+                    return fn;
+                }
             }
         }
         // Code overlays loaded over the same addresses (ps2_overlays.h).
@@ -1379,6 +1410,17 @@ PS2Runtime::RecompiledFunction PS2Runtime::lookupFunction(uint32_t address)
         if (fn != nullptr)
         {
             return fn;
+        }
+    }
+    if (address >= g_ps2SharedFunctionTableBase && address < g_ps2SharedFunctionTableEnd)
+    {
+        uint32_t shared_slot = (address - g_ps2SharedFunctionTableBase) >> 2;
+        if (shared_slot < g_ps2SharedFunctionTableSlotCount)
+        {
+            if (RecompiledFunction fn = g_ps2SharedFunctionTable[shared_slot])
+            {
+                return fn;
+            }
         }
     }
     if (RecompiledFunction fn = ps2xOverlayLookup(m_memory.getRDRAM(), address))
@@ -2723,8 +2765,8 @@ void PS2Runtime::run()
     // PS2X_SNAPSHOT_AT arms timed saves (ps2_snapshot.h).
     const bool resumedFromSnapshot = PS2SnapshotService::startup(*this);
 
-    std::thread gameThread([&, resumedFromSnapshot]()
-                           {
+    auto gameThreadFunc = [&, resumedFromSnapshot]()
+    {
         ThreadNaming::SetCurrentThreadName("GameThread");
         ps2x_crash::prepareThread();
         g_guestDispatchHistory.store(&g_dispatchHistory, std::memory_order_release);
@@ -2753,7 +2795,33 @@ void PS2Runtime::run()
         }
         g_guestDispatchHistory.store(nullptr, std::memory_order_release); // thread_local dies with the thread
         m_activeGuestContext.store(nullptr, std::memory_order_relaxed);
-        gameThreadFinished.store(true, std::memory_order_release); });
+        gameThreadFinished.store(true, std::memory_order_release);
+    };
+
+#if defined(__APPLE__) || defined(__unix__)
+    pthread_t pGameThread{};
+    bool pGameThreadStarted = false;
+    void *gameThreadNativeHandle = nullptr;
+    pthread_attr_t threadAttr;
+    pthread_attr_init(&threadAttr);
+    pthread_attr_setstacksize(&threadAttr, 16 * 1024 * 1024); // 16 MB stack
+    using FuncType = decltype(gameThreadFunc);
+    auto *funcPtr = new FuncType(gameThreadFunc);
+    if (pthread_create(&pGameThread, &threadAttr, [](void *arg) -> void * {
+        auto *fn = static_cast<FuncType *>(arg);
+        (*fn)();
+        delete fn;
+        return nullptr;
+    }, funcPtr) == 0)
+    {
+        pGameThreadStarted = true;
+        gameThreadNativeHandle = reinterpret_cast<void *>(pGameThread);
+    }
+    pthread_attr_destroy(&threadAttr);
+#else
+    std::thread gameThread(gameThreadFunc);
+    void *gameThreadNativeHandle = reinterpret_cast<void *>(gameThread.native_handle());
+#endif
 
     ps2x_host_profile::startFromEnvironment(); // PS2X_HOST_PROFILE
     ps2x_watchdog::start(
@@ -2845,9 +2913,13 @@ void PS2Runtime::run()
                                                << " gif=" << curGif
                                                << " gsw=" << curGs
                                                << " vif=" << curVif
-                                               << " eeCpuMs=" << ps2x::headless::threadCpuTimeMs(reinterpret_cast<void *>(gameThread.native_handle()))
+                                               << " eeCpuMs=" << ps2x::headless::threadCpuTimeMs(gameThreadNativeHandle)
                                                << " flips=" << m_eeScheduler->displayFlips()
                                                << std::endl);
+                for (const auto &th : eeSnapshot.threads)
+                {
+                    RUNTIME_LOG("   [th] id=" << th.id << " prio=" << th.currentPriority << " st=" << (int)th.status << " pc=0x" << std::hex << th.pc << " ra=0x" << th.ra << " entry=0x" << th.entry << " waitReason=" << std::dec << (int)th.waitReason << " waitId=" << th.waitId << std::endl);
+                }
                 static const bool vif1Stats = []
                 {
                     const char *value = std::getenv("PS2X_VIF1_STATS");
@@ -2973,10 +3045,17 @@ void PS2Runtime::run()
     }
 
     requestStop();
+#if defined(__APPLE__) || defined(__unix__)
+    if (pGameThreadStarted)
+    {
+        pthread_join(pGameThread, nullptr);
+    }
+#else
     if (gameThread.joinable())
     {
         gameThread.join();
     }
+#endif
     closeSpu2Output();
 
     if (m_debugUiInitialized && m_debugUiShutdownCallback)
@@ -2987,6 +3066,8 @@ void PS2Runtime::run()
     ps2x_watchdog::stop();
     ps2x_host_profile::stop(); // PS2X_HOST_PROFILE: final report
     ps2x_calltrace::shutdown();
+    if (ps2x::pace::enabled())
+        ps2x::pace::flush();
     if (headless)
     {
         ps2x::headless::endHighResTimer();

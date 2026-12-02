@@ -16,6 +16,9 @@
 // Bulldozer 2011); same results as the scalar code.
 #define PS2X_RASTER_SSE 1
 #include <smmintrin.h>
+#elif defined(__aarch64__) && defined(USE_SSE2NEON)
+#define PS2X_RASTER_SSE 1
+#include "sse2neon.h"
 #else
 #define PS2X_RASTER_SSE 0
 #endif

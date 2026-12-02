@@ -32,6 +32,83 @@ namespace ps2_stubs
         uint32_t g_cdStReadTraceCount = 0u;
         CdStreamTimingState g_cdStreamTiming;
 
+        bool lookupIsoFile(const std::string &key, uint32_t &lbn, uint32_t &sizeBytes)
+        {
+            uint64_t totalSectors = 0;
+            if (key.empty() || !tryGetCdImageTotalSectors(totalSectors))
+                return false;
+
+            std::ifstream image(getCdImagePath(), std::ios::binary);
+            std::array<uint8_t, kCdSectorSize> sector{};
+            const auto readSector = [&](uint64_t index)
+            {
+                if (index >= totalSectors)
+                    return false;
+                image.seekg(static_cast<std::streamoff>(index * kCdSectorSize));
+                return static_cast<bool>(image.read(reinterpret_cast<char *>(sector.data()), sector.size()));
+            };
+            const auto littleEndian32 = [](const uint8_t *bytes)
+            {
+                return uint32_t(bytes[0]) | uint32_t(bytes[1]) << 8u |
+                       uint32_t(bytes[2]) << 16u | uint32_t(bytes[3]) << 24u;
+            };
+            if (!readSector(16u) || sector[0] != 1u || sector[6] != 1u ||
+                std::memcmp(sector.data() + 1u, "CD001", 5u) != 0 ||
+                sector[156] < 34u || !(sector[181] & 2u))
+                return false;
+
+            uint32_t extent = littleEndian32(sector.data() + 158u);
+            uint32_t size = littleEndian32(sector.data() + 166u);
+            std::string_view remaining(key);
+            while (!remaining.empty())
+            {
+                const size_t slash = remaining.find('/');
+                const auto component = remaining.substr(0, slash);
+                const bool directory = slash != std::string_view::npos;
+                const uint64_t sectorCount = (uint64_t(size) + kCdSectorSize - 1u) / kCdSectorSize;
+                if (component.empty() || uint64_t(extent) + sectorCount > totalSectors)
+                    return false;
+
+                bool found = false;
+                for (uint64_t index = 0; index < sectorCount && !found; ++index)
+                {
+                    if (!readSector(uint64_t(extent) + index))
+                        return false;
+                    const size_t limit = std::min<uint64_t>(sector.size(), size - index * kCdSectorSize);
+                    for (size_t offset = 0; offset < limit && sector[offset] != 0u;)
+                    {
+                        const auto *record = sector.data() + offset;
+                        const size_t length = record[0];
+                        if (length < 34u || length > limit - offset || record[32] > length - 33u)
+                            return false;
+                        offset += length;
+                        const std::string name(reinterpret_cast<const char *>(record + 33u), record[32]);
+                        if (bool(record[25] & 2u) != directory ||
+                            toLowerAscii(stripIsoVersionSuffix(name)) != component)
+                            continue;
+                        if (record[25] & 0x80u) // The raw sector reader needs a contiguous extent.
+                            return false;
+                        extent = littleEndian32(record + 2u);
+                        size = littleEndian32(record + 10u);
+                        found = true;
+                        break;
+                    }
+                }
+                if (!found)
+                    return false;
+                if (!directory)
+                {
+                    if (uint64_t(extent) + (uint64_t(size) + kCdSectorSize - 1u) / kCdSectorSize > totalSectors)
+                        return false;
+                    lbn = extent;
+                    sizeBytes = size;
+                    return true;
+                }
+                remaining.remove_prefix(slash + 1u);
+            }
+            return false;
+        }
+
         uint64_t currentCdStreamTick(PS2Runtime *runtime)
         {
             return runtime != nullptr ? runtime->eeScheduler().currentVSyncTick() : 0u;
@@ -1412,10 +1489,12 @@ namespace ps2_stubs
 
     PS2_STUB_DISPATCH(sceCdTrayReq)
 
-    // The CD file registry for the IOP side (PS2IopHostAdapter): the same pseudo-LSN space
-    // the EE's sceCdSearchFile hands out, read back from the extracted files or the image.
+    // Preserve disc sector numbers for IOP drivers that convert them to 32-bit byte offsets.
+    // The loose-file registry remains available when a file has no ISO extent.
     bool cdLookupFile(const std::string &ps2Path, uint32_t &lbn, uint32_t &sizeBytes)
     {
+        if (lookupIsoFile(cdPathKey(ps2Path), lbn, sizeBytes))
+            return true;
         CdFileEntry entry;
         if (!registerCdFile(ps2Path, entry))
             return false;

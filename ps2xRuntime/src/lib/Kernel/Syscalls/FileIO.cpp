@@ -38,6 +38,7 @@ namespace ps2_syscalls
         }
 
         const int32_t descriptor = runtime->vfs().open(ps2Path, static_cast<uint32_t>(flags), currentVfsMounts(), runtime->romDevice());
+        std::cout << "[fioOpen] path=" << (ps2Path ? ps2Path : "null") << " flags=" << flags << " fd=" << descriptor << std::endl;
         setReturnS32(ctx, descriptor);
     }
 
