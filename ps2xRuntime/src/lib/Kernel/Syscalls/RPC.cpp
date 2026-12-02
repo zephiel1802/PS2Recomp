@@ -863,6 +863,56 @@ namespace ps2_syscalls
 
     PS2_STUB_DISPATCH(SifCallRpc)
 
+    bool queueEeRpcNotification(uint8_t *rdram, PS2Runtime &runtime, uint32_t sid,
+                                const void *data, uint32_t size)
+    {
+        if (!rdram || !data || size == 0u)
+            return false;
+        uint32_t handler = 0u;
+        {
+            std::lock_guard<std::mutex> lock(g_rpc_mutex);
+            const auto registered = g_rpc_servers.find(sid);
+            if (registered == g_rpc_servers.end())
+                return false;
+            const auto *server = reinterpret_cast<t_SifRpcServerData *>(
+                getMemPtr(rdram, registered->second.sd_ptr));
+            handler = server ? server->func : 0u;
+        }
+        if (handler == 0u || !runtime.hasFunction(handler))
+            return false;
+
+        // Each queued invocation owns its payload, including while the EE is
+        // busy processing an earlier completion for the same server.
+        const uint32_t packet = runtime.guestMalloc(size, 16u);
+        if (packet == 0u)
+            return false;
+        uint8_t *const destination = getMemPtr(rdram, packet);
+        if (!destination || getMemPtr(rdram, packet + size - 1u) != destination + size - 1u)
+        {
+            runtime.guestFree(packet);
+            return false;
+        }
+        std::memcpy(destination, data, size);
+
+        GuestInvocation invocation{};
+        invocation.kind = GuestInvocationKind::RpcCallback;
+        invocation.context = runtime.cpu();
+        invocation.context.pc = handler;
+        SET_GPR_U32(&invocation.context, 4, 0u);
+        SET_GPR_U32(&invocation.context, 5, packet);
+        SET_GPR_U32(&invocation.context, 6, size);
+        SET_GPR_U32(&invocation.context, 7, 0u);
+        SET_GPR_U32(&invocation.context, 29, 0u);
+        SET_GPR_U32(&invocation.context, 31, 0u);
+        invocation.completeTag = {GuestInvocationCompleteKind::GuestFree, packet};
+        invocation.onComplete = [&runtime, packet](const R5900Context &, R5900Context &)
+        {
+            runtime.guestFree(packet);
+        };
+        runtime.eeScheduler().queueInvocation(std::move(invocation));
+        return true;
+    }
+
     // The body of SifRegisterRpc, shared by the typed and the legacy decoding; returns v0.
     static int32_t sifRegisterRpcBody(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, uint32_t sdPtr,
                                       uint32_t sid, uint32_t func, uint32_t buf, uint32_t cfunc, uint32_t cbuf,

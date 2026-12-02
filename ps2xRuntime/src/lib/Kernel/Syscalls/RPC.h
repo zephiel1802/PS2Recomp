@@ -4,6 +4,7 @@
 
 namespace ps2_syscalls
 {
+    bool queueEeRpcNotification(uint8_t *rdram, PS2Runtime &runtime, uint32_t sid, const void *data, uint32_t size);
     void SifStopModule(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime);
     void SifLoadModule(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime);
     void SifInitRpc(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime);

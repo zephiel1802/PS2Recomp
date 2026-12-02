@@ -7,6 +7,7 @@
 #include "runtime/ps2_memory.h"
 #include "Kernel/Stubs/MemoryCard.h"
 #include "Kernel/Syscalls/Common.h"
+#include "Kernel/Syscalls/RPC.h"
 
 #include <algorithm>
 #include <cstring>
@@ -529,6 +530,12 @@ bool PS2IopHostAdapter::sendSifCommand(uint32_t commandId,
                                          commandId,
                                          packet,
                                          packetSize);
+}
+
+bool PS2IopHostAdapter::queueEeRpcNotification(uint32_t sid, const void *data, uint32_t size)
+{
+    uint8_t *rdram = m_activeRdram ? m_activeRdram : m_runtime.memory().getRDRAM();
+    return ps2_syscalls::queueEeRpcNotification(rdram, m_runtime, sid, data, size);
 }
 
 void PS2IopHostAdapter::log(ps2x::iop::LogLevel level, std::string_view message)

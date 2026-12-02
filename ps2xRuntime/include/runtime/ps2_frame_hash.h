@@ -14,6 +14,7 @@
 // Off when PS2X_FRAME_HASH is unset: one cached flag test per VBlank.
 
 #include <cstdint>
+#include <cstddef>
 
 class PS2Runtime;
 

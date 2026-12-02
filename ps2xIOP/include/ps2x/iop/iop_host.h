@@ -151,5 +151,7 @@ namespace ps2x::iop
         }
 
         virtual void log(LogLevel level, std::string_view message) = 0;
+
+        virtual bool queueEeRpcNotification(uint32_t, const void *, uint32_t) { return false; }
     };
 }

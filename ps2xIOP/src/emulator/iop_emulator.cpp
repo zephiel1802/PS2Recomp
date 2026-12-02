@@ -395,6 +395,16 @@ namespace ps2x::iop::detail
                 return ImportDisposition::Handled;
             if (iequals(call.library, "sifman"))
             {
+                if (call.ordinal == 32u) // sceSifSetDmaIntr
+                {
+                    const ScheduledGuestCallback completion{cpu.gpr[6], cpu.gpr[28], cpu.gpr[7]};
+                    (void)rpc.dispatchSifManImport(7u, cpu);
+                    // The DMA copy is synchronous in the bridge. Deliver the interrupt
+                    // through the IOP scheduler after the import returns.
+                    if (cpu.gpr[2] != 0u && completion.function != 0u)
+                        pendingGuestCallbacks.emplace(totalCycles + 1u, completion);
+                    return ImportDisposition::Handled;
+                }
                 return rpc.dispatchSifManImport(call.ordinal, cpu)
                            ? ImportDisposition::Handled
                            : ImportDisposition::Missing;

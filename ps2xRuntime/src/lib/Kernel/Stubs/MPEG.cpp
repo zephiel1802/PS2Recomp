@@ -1320,6 +1320,18 @@ namespace ps2_stubs
         std::vector<MpegRegisteredCallback> matchingStreamCallbacks(uint32_t mpegAddr, uint32_t streamType)
         {
             std::vector<MpegRegisteredCallback> out;
+            // The OG silent-stream workaround has no NGYSND completion replies.
+            // Audio callbacks can wait for those replies inside a synchronous demux.
+            static const bool silentOgAudio = []
+            {
+                const char *value = std::getenv("PS2X_OG_SILENT_STREAM");
+                return value && std::strcmp(value, "1") == 0 &&
+                       !std::getenv("PS2X_NO_SND_IDLE_HLE");
+            }();
+            if (silentOgAudio && (streamType == kMpegStrPCM || streamType == kMpegStrADPCM))
+            {
+                return out;
+            }
             auto it = g_mpeg_stub_state.callbacksByMpeg.find(mpegAddr);
             if (it == g_mpeg_stub_state.callbacksByMpeg.end())
             {
@@ -1360,6 +1372,15 @@ namespace ps2_stubs
             {
                 callbackEvents.push_back(std::move(event));
             }
+        }
+
+        bool mpegStopAtProgramEnd()
+        {
+            static const bool enabled = [] {
+                const char *value = std::getenv("PS2X_MPEG_STOP_AT_PROGRAM_END");
+                return value && std::strcmp(value, "1") == 0;
+            }();
+            return enabled;
         }
 
         void processPssBuffer(uint32_t mpegAddr,
@@ -1409,7 +1430,16 @@ namespace ps2_stubs
                     playback.streamEnded = true;
                     playback.cdStreamGeneration = g_mpeg_stub_state.cdStreamGeneration;
                     flushDecoderIfEnded(playback);
-                    erasePssPrefix(playback, buffer.size());
+                    if (mpegStopAtProgramEnd())
+                    {
+                        erasePssPrefix(playback, 4u);
+                        buffer.clear();
+                        playback.pssGuestAddrs.clear();
+                    }
+                    else
+                    {
+                        erasePssPrefix(playback, buffer.size());
+                    }
                     return;
                 }
 
@@ -1918,6 +1948,13 @@ namespace ps2_stubs
             const uint64_t basePos = playback.pssBufferStartPos + playback.pssBuffer.size();
             const size_t firstNew = callbackEvents.size();
             result.parsed = appendDemuxInput(mpegAddr, playback, rdram, in, from, callbackEvents);
+            if (mpegStopAtProgramEnd() && playback.streamEnded)
+            {
+                // Sector reads can include padding or the start of the next film.
+                // Credit only bytes through the program end marker to the guest ring.
+                const auto endPos = std::max(basePos, playback.pssBufferStartPos);
+                result.parsed = std::min<uint64_t>(result.parsed, endPos - basePos);
+            }
             result.consumed = from + result.parsed;
             for (size_t i = firstNew; i < callbackEvents.size(); ++i)
             {
@@ -3328,6 +3365,7 @@ namespace ps2_stubs
         uint32_t frameCount = 0u;
         bool haveFrame = false;
         bool sequenceEnded = false;
+        bool endOfStreamWithoutPicture = false;
         MpegDecodedFrame frame;
         {
             std::unique_lock<std::mutex> lock(g_mpeg_stub_mutex);
@@ -3521,7 +3559,8 @@ namespace ps2_stubs
                 const uint64_t presentationEnd = playback.presentationEndTickQ32;
                 const bool presentationComplete =
                     presentationEnd == std::numeric_limits<uint64_t>::max() || currentTickQ32 >= presentationEnd;
-                sequenceEnded = playback.streamEnded && playback.sawInput && presentationComplete;
+                endOfStreamWithoutPicture = playback.streamEnded && playback.sawInput;
+                sequenceEnded = endOfStreamWithoutPicture && presentationComplete;
             }
             // This call returns to the game now (every wait above transferred instead).
             playback.backgroundCalled = false;
@@ -3554,7 +3593,8 @@ namespace ps2_stubs
             writeBlankMpegFrame(rdram, imageAddr, width, height);
         }
 
-        setReturnS32(ctx, 0);
+        // The OG worker only enqueues a picture when GetPicture succeeds.
+        setReturnS32(ctx, mpegStopAtProgramEnd() && endOfStreamWithoutPicture ? -1 : 0);
     }
 
     void sceMpegGetPictureRAW8(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)

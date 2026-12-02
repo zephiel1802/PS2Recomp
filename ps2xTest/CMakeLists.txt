@@ -7,6 +7,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 include(CTest)
 if(BUILD_TESTING)
+    add_subdirectory(fpu_conversion)
     add_subdirectory(gs_cache)
     add_subdirectory(gs_dbuff)
     add_subdirectory(gs_replay)

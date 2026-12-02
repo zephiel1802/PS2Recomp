@@ -245,11 +245,15 @@ void EeScheduler::reset(uint8_t *rdram, const R5900Context &mainContext)
     // returned by ReferThreadStatus. SetupThread records that metadata.
     main.stack = 0u;
     main.gp = getRegU32(&mainContext, 28);
-    main.initialPriority = 0;
-    main.currentPriority = 0;
+    const int mainPrio = []() {
+        const char *p = std::getenv("PS2X_MAIN_THREAD_PRIORITY");
+        return (p && *p) ? std::atoi(p) : 32;
+    }();
+    main.initialPriority = mainPrio;
+    main.currentPriority = mainPrio;
     main.status = EeThreadStatus::Ready;
     m_threads.emplace(main.id, std::move(main));
-    m_readyQueues[0].push_back(kMainThreadId);
+    m_readyQueues[mainPrio].push_back(kMainThreadId);
     scheduleEvent(m_eeCycle + kVBlankPeriodCycles,
                   ps2x::ff::now() + kVBlankPeriod,
                   EeEvent{EeEventType::VBlankStart, 0, 0});

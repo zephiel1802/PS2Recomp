@@ -136,6 +136,13 @@ namespace ps2x::iop::detail
 
     bool IopRpcBridge::dispatchSifCmdImport(uint16_t ordinal, IopCpuState &cpu)
     {
+        constexpr uint32_t kNgyCdvdEeSid = 0x12348u;
+        constexpr uint32_t kClientSize = 0x28u;
+        constexpr uint32_t kClientCommand = 0x10u;
+        static const bool enableNgyCdvdNotifications = [] {
+            const char *value = std::getenv("PS2X_OG_CDVD_RPC");
+            return value && std::strcmp(value, "1") == 0;
+        }();
         const auto setV0 = [&](uint32_t value)
         {
             cpu.gpr[2] = value;
@@ -151,10 +158,38 @@ namespace ps2x::iop::detail
         case 10:
         case 11:
         case 14: // InitRpc
-        case 15:
-        case 16:
             setV0(0);
             return true;
+        case 15: // sceSifBindRpc
+            // NGYCDVD starts before the EE registers its callback server. Record the
+            // requested SID now and look up the server when the IOP posts a completion.
+            if (enableNgyCdvdNotifications && m_memory.ownsRamRange(cpu.gpr[4], kClientSize))
+                m_memory.write32(cpu.gpr[4] + kClientCommand,
+                                 cpu.gpr[5] == kNgyCdvdEeSid ? kNgyCdvdEeSid : 0u);
+            setV0(0u);
+            return true;
+        case 16: // sceSifCallRpc
+        {
+            const uint32_t client = cpu.gpr[4];
+            if (!enableNgyCdvdNotifications || !m_memory.ownsRamRange(client, kClientSize) ||
+                m_memory.read32(client + kClientCommand) != kNgyCdvdEeSid)
+            {
+                setV0(0u);
+                return true;
+            }
+
+            const uint32_t source = cpu.gpr[7];
+            const uint32_t stack = cpu.gpr[29];
+            const uint32_t size = m_memory.read32(stack + 16u);
+            const bool delivered = cpu.gpr[5] == 0u && cpu.gpr[6] == 0u && size == 64u &&
+                                   m_memory.read32(stack + 24u) == 0u && // receive size
+                                   m_memory.read32(stack + 28u) == 0u && // end callback
+                                   m_memory.ownsRamRange(source, size) &&
+                                   m_host.queueEeRpcNotification(
+                                       kNgyCdvdEeSid, m_memory.ram().data() + IopMemory::physicalAddress(source), size);
+            setV0(delivered ? 0u : static_cast<uint32_t>(-1));
+            return true;
+        }
         case 12: // sceSifSendCmd
         case 13: // isceSifSendCmd
         {

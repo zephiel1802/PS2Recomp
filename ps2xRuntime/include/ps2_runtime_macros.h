@@ -13,6 +13,7 @@
 #endif
 
 #include "ps2_runtime.h"
+#include "runtime/ee_fpu_conversion.h"
 
 static inline int32_t Ps2ExtractEpi32(__m128i v, int index)
 {
@@ -692,7 +693,7 @@ static inline void ps2_pmthl_lw(__m128i rs, uint64_t &hi, uint64_t &lo, uint64_t
 #define FPU_FLOOR_W_S(a) ((int32_t)floorf((float)(a)))
 #define FPU_CVT_S_W(a) ((float)(int32_t)(a))
 #define FPU_CVT_S_L(a) ((float)(int64_t)(a))
-#define FPU_CVT_W_S(a) ((int32_t)nearbyintf((float)(a)))
+#define FPU_CVT_W_S(a) ps2_cvt_w_s((float)(a))
 #define FPU_CVT_L_S(a) ((int64_t)(float)(a))
 #define FPU_C_F_S(a, b) (0)
 #define FPU_C_UN_S(a, b) (isnan((float)(a)) || isnan((float)(b)))

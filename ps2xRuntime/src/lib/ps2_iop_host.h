@@ -89,6 +89,7 @@ public:
     bool sendSifCommand(uint32_t commandId, const void *packet, size_t packetSize) override;
 
     void log(ps2x::iop::LogLevel level, std::string_view message) override;
+    bool queueEeRpcNotification(uint32_t sid, const void *data, uint32_t size) override;
 
 private:
     friend class CallScope;
